@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: aim-ai-v55
+    env: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn agentic_reasoning_engine:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PORT
+        value: 8001
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
