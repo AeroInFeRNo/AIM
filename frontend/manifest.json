@@ -18,11 +18,5 @@
   "categories": ["navigation", "utilities", "travel"],
   "lang": "en",
   "dir": "ltr",
-  "screenshots": [
-    {
-      "src": "screenshot1.png",
-      "sizes": "1280x720",
-      "type": "image/png"
-    }
-  ]
+  "prefer_related_applications": false
 }

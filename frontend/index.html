@@ -2,8 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>AIM A.I. v55</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>AIM A.I. v55 — Disaster Relief & Navigation</title>
+<link rel="stylesheet" href="/static/ui-enhancements.css"/>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css"/>
@@ -51,7 +52,7 @@ body::before{content:'';position:fixed;top:-50%;left:-50%;width:200%;height:200%
 @keyframes matrixRain{0%{transform:translateY(-100%)}100%{transform:translateY(100%)}}
 .app{position:relative;z-index:1;max-width:1100px;margin:0 auto;height:100vh;display:flex;flex-direction:column;padding:16px}
 
-/* Enhanced/* Enhanced Search Interface */
+/* Enhanced Search Interface */
 .search-container{position:relative;display:flex;gap:8px;margin-bottom:12px}
 .search-container input{flex:1;padding:14px 18px;border-radius:16px;border:1px solid var(--border);background:var(--glass);color:var(--text);font-size:.9rem;outline:none;transition:.3s}
 .search-container input:focus{border-color:var(--cyan);box-shadow:0 0 0 20px rgba(0,210,255,.2)}
@@ -349,60 +350,139 @@ body::before{content:'';position:fixed;top:-50%;left:-50%;width:200%;height:200%
 .agency-card .aphone{color:var(--orange)}
 .disaster-alert{margin-top:12px;padding:12px;background:rgba(255,165,0,.08);border:1px solid rgba(255,165,0,.15);border-radius:12px}
 .disaster-alert .alert-title{color:var(--orange);font-weight:700;font-size:.85rem;margin-bottom:6px}
+.loc-btn.sos-btn{border-color:rgba(233,69,96,.5);background:rgba(233,69,96,.15);color:#ff8fa3;font-size:clamp(.9rem,2.5vw,1.1rem);font-weight:800;min-height:var(--touch-min,52px)}
+.send-label{font-weight:800}
+@media (max-width:480px){.send-label{display:none}}
+.tab.api-tab.active{background:linear-gradient(135deg,rgba(0,210,255,.12),rgba(15,52,96,.12));color:var(--cyan);border-color:rgba(0,210,255,.25)}
+.api-explorer{flex:1;display:flex;flex-direction:column;gap:10px;min-height:0;background:var(--glass);border:1px solid var(--border);border-radius:var(--radius);padding:16px;overflow:hidden}
+.api-explorer h4{color:var(--cyan);font-size:.9rem;margin:0;display:flex;align-items:center;gap:8px}
+.api-desc{font-size:.75rem;color:var(--text3);margin:0;line-height:1.4}
+.api-toolbar{display:flex;gap:8px}
+.api-select,.api-method,.api-url{font-family:inherit;font-size:.82rem;border-radius:10px;border:1px solid var(--border);background:var(--glass2);color:var(--text);padding:10px 12px}
+.api-select{width:100%;cursor:pointer}
+.api-row{display:flex;gap:8px;flex-wrap:wrap}
+.api-method{width:100px;flex-shrink:0;font-weight:700}
+.api-url{flex:1;min-width:160px}
+.api-send-btn{flex-shrink:0;padding:10px 18px;min-width:100px}
+.api-label{font-size:.7rem;color:var(--text3);font-weight:600;text-transform:uppercase;letter-spacing:.5px}
+.api-editor{flex:1;min-height:100px;max-height:180px;font-family:ui-monospace,Consolas,monospace;font-size:.78rem;border-radius:10px;border:1px solid var(--border);background:rgba(0,0,0,.25);color:var(--text);padding:12px;resize:vertical}
+.api-response{flex:1;min-height:120px;max-height:40vh;overflow:auto;margin:0;padding:12px;border-radius:10px;border:1px solid var(--border);background:rgba(0,0,0,.35);color:var(--green);font-family:ui-monospace,Consolas,monospace;font-size:.75rem;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.api-response.error{color:var(--accent2)}
+.api-meta{font-size:.72rem;color:var(--text2);min-height:1.2em}
+#apiPanel.active{display:flex;flex-direction:column;min-height:0}
+.route-step .step-meta{font-size:.65rem;color:var(--text3);display:block;margin-top:2px}
+.route-step .step-num{font-size:.6rem;color:var(--cyan);font-weight:700;margin-right:6px}
+.route-summary{font-size:.75rem;color:var(--text2);padding:8px 0;border-bottom:1px solid var(--border);margin-bottom:8px;line-height:1.5}
+.hazard-warn{background:rgba(233,69,96,.08);border:1px solid rgba(233,69,96,.2);border-radius:10px;padding:10px;margin-top:6px;font-size:.72rem;color:var(--accent2)}
+.sos-countdown{font-size:2.5rem;font-weight:800;color:var(--accent2);margin:12px 0}
 </style>
 </head>
 <body>
 <div class="app">
 <div class="header">
 <div class="logo">
-<div class="logo-icon"><i class="fas fa-brain"></i></div>
-<div><h1>AIM A.I.</h1><div class="ver">v55 - Advanced Navigation</div></div>
+<div class="logo-icon"><i class="fas fa-shield-halved"></i></div>
+<div><h1>AIM A.I.</h1><div class="ver">Disaster Relief &amp; Navigation</div></div>
 </div>
+<button type="button" class="accessibility-toggle" id="accessibilityBtn" onclick="toggleAccessibility()" aria-pressed="false" title="Larger controls for accessibility">
+<i class="fas fa-universal-access"></i> Large UI
+</button>
 <div class="status-bar">
-<div class="status-pill"><span class="status-dot"></span>Online</div>
-<div class="status-pill"><span class="status-dot warn"></span>Search</div>
-<div class="status-pill"><span class="status-dot red"></span>Disaster</div>
+<div class="status-pill" id="statusOnline"><span class="status-dot"></span><span id="statusOnlineText">Connecting</span></div>
+<div class="status-pill" id="statusLlm"><span class="status-dot warn"></span><span id="statusLlmText">AI</span></div>
+<div class="status-pill" id="statusRelief"><span class="status-dot red"></span><span id="statusReliefText">Relief DB</span></div>
 </div>
 </div>
-<div class="tabs">
-<button class="tab active" onclick="switchTab('chat')"><i class="fas fa-comments"></i> Chat</button>
-<button class="tab disaster" onclick="switchTab('disaster')"><i class="fas fa-route"></i> Navigation</button>
+<div class="tabs" role="tablist">
+<button class="tab active" role="tab" aria-selected="true" onclick="switchTab('chat')"><i class="fas fa-comments tab-icon"></i> Assistant</button>
+<button class="tab disaster" role="tab" onclick="switchTab('disaster')"><i class="fas fa-map-location-dot tab-icon"></i> Maps &amp; Relief</button>
+<button class="tab api-tab" role="tab" onclick="switchTab('api')"><i class="fas fa-code tab-icon"></i> API</button>
 </div>
 <div class="panels-wrap">
 <div class="panel active" id="chatPanel">
 <div class="toggle-row">
-<div class="toggle-label"><i class="fas fa-search"></i> Deep Search</div>
+<div class="toggle-label"><i class="fas fa-globe"></i> Deep Search (web sources)</div>
 <div class="toggle-switch" id="toggleSwitch" onclick="toggleDeep()"></div>
 </div>
 <div class="history" id="historyPanel"></div>
 <div class="chat-area" id="chatArea">
 <div class="welcome" id="welcomeMsg">
 <div class="icon"><i class="fas fa-robot"></i></div>
-<h3>Multi-Mode AI with Smart Caching</h3>
-<p>Toggle Deep Search for research. Normal for quick answers. Similar questions reuse cached results.</p>
-<div class="examples">
-<span onclick="quickAsk(this)">What is quantum computing?</span>
-<span onclick="quickAsk(this)">How does photosynthesis work?</span>
-<span onclick="quickAsk(this)">Explain black holes</span>
-<span onclick="quickAsk(this)">Latest AI news</span>
+<h3>AIM Agentic Intelligence</h3>
+<p>Ask about disasters, emergency contacts, routes, or safety guidance. Use Deep Search for live web data, or voice input via the microphone.</p>
+<div class="prompt-grid">
+<button type="button" class="prompt-chip" onclick="quickAskText('What emergency numbers apply in my country during a flood?')">
+<strong><i class="fas fa-phone-volume"></i> Emergency contacts</strong>
+<span>Country-specific police, ambulance, and disaster helplines</span>
+</button>
+<button type="button" class="prompt-chip" onclick="quickAskText('Which areas are disaster-prone near my location?')">
+<strong><i class="fas fa-triangle-exclamation"></i> Risk zones</strong>
+<span>Flood, earthquake, cyclone, and other mapped hazard areas</span>
+</button>
+<button type="button" class="prompt-chip" onclick="quickAskText('How do I plan an evacuation route with traffic awareness?')">
+<strong><i class="fas fa-route"></i> Navigation</strong>
+<span>Multi-vehicle routing with construction and traffic context</span>
+</button>
+<button type="button" class="prompt-chip" onclick="quickAskText('What should I do during an earthquake before help arrives?')">
+<strong><i class="fas fa-book-medical"></i> Safety guidance</strong>
+<span>Agentic reasoning with disaster-type detection</span>
+</button>
 </div>
 </div>
 </div>
 <div class="input-area">
 <div class="search-container">
-<input type="text" id="userInput" placeholder="Ask anything..." onkeypress="if(event.key==='Enter')sendQuery()" oninput="showSearchSuggestions()" autocomplete="off">
-<button id="sendBtn" onclick="sendQuery()"><i class="fas fa-paper-plane"></i> Ask</button>
+<div class="search-row">
+<input type="text" id="userInput" placeholder="Ask about disasters, routes, or emergency relief…" onkeydown="if(event.key==='Enter')sendQuery()" oninput="showSearchSuggestions()" autocomplete="off" aria-label="Query">
+<select id="voiceLangSelect" class="voice-lang-select" onchange="setVoiceLanguage(this.value)" aria-label="Speech language" title="Speech language">
+<option value="en-IN">English (India)</option>
+<option value="hi-IN">Hindi</option>
+<option value="te-IN">Telugu</option>
+<option value="ta-IN">Tamil</option>
+<option value="ml-IN">Malayalam</option>
+<option value="kn-IN">Kannada</option>
+<option value="mr-IN">Marathi</option>
+<option value="bn-IN">Bengali</option>
+<option value="gu-IN">Gujarati</option>
+<option value="pa-IN">Punjabi</option>
+<option value="ur-IN">Urdu</option>
+<option value="or-IN">Odia</option>
+<option value="as-IN">Assamese</option>
+<option value="ne-NP">Nepali</option>
+<option value="en-US">English (US)</option>
+<option value="en-GB">English (UK)</option>
+<option value="es-ES">Spanish</option>
+<option value="fr-FR">French</option>
+<option value="de-DE">German</option>
+<option value="it-IT">Italian</option>
+<option value="pt-BR">Portuguese</option>
+<option value="ar-SA">Arabic</option>
+<option value="zh-CN">Chinese</option>
+<option value="ja-JP">Japanese</option>
+<option value="ko-KR">Korean</option>
+</select>
+<button type="button" id="voiceSearchBtn" onclick="toggleVoiceSearch()" aria-label="Voice search" title="Speak to search">
+<i class="fas fa-microphone" id="voiceSearchIcon"></i>
+</button>
+<button type="button" id="sendBtn" onclick="sendQuery()" aria-label="Submit query"><i class="fas fa-paper-plane"></i> Ask</button>
+</div>
+<div class="voice-hint" id="voiceHint" aria-live="polite"></div>
 <div class="search-suggestions" id="searchSuggestions"></div>
 </div>
 <div class="search-quick-actions" id="quickActions">
-<button class="quick-action" onclick="quickSearch('navigation')"><i class="fas fa-route"></i> Navigation</button>
-<button class="quick-action" onclick="quickSearch('emergency')"><i class="fas fa-exclamation-triangle"></i> Emergency</button>
-<button class="quick-action" onclick="quickSearch('weather')"><i class="fas fa-cloud-sun"></i> Weather</button>
-<button class="quick-action" onclick="quickSearch('traffic')"><i class="fas fa-traffic-light"></i> Traffic</button>
+<button type="button" class="quick-action" onclick="quickSearch('navigation')"><i class="fas fa-route"></i> Routing</button>
+<button type="button" class="quick-action" onclick="quickSearch('emergency')"><i class="fas fa-kit-medical"></i> Emergency</button>
+<button type="button" class="quick-action" onclick="quickSearch('disaster')"><i class="fas fa-cloud-showers-heavy"></i> Disasters</button>
+<button type="button" class="quick-action" onclick="quickVoiceSearch()"><i class="fas fa-microphone"></i> Voice</button>
 </div>
 </div>
 </div>
 <div class="panel" id="disasterPanel">
+<div class="feature-bar" id="featureBar">
+<div class="feature-stat"><b id="statZones">—</b>Disaster zones</div>
+<div class="feature-stat"><b id="statCountries">—</b>Countries covered</div>
+<div class="feature-stat"><b id="statConstruction">—</b>Construction alerts</div>
+</div>
 <div class="map-container">
 <div id="map"></div>
 <div class="map-overlay" id="mapOverlay">
@@ -417,15 +497,24 @@ body::before{content:'';position:fixed;top:-50%;left:-50%;width:200%;height:200%
 <div class="map-coords" id="mapCoords">--.--, --.--</div>
 </div>
 <div class="loc-actions">
-<button class="loc-btn primary" onclick="browserLocate()"><i class="fas fa-crosshairs"></i> Locate Me</button>
-<button class="loc-btn" onclick="ipLocate()"><i class="fas fa-globe"></i> IP Detect</button>
-<button class="loc-btn" style="border-color:rgba(233,69,96,.4);background:rgba(233,69,96,.08);color:#e94560" onclick="triggerSOS()"><i class="fas fa-exclamation-triangle"></i> SOS</button>
+<button type="button" class="loc-btn primary" onclick="browserLocate()"><i class="fas fa-location-crosshairs"></i> GPS Locate</button>
+<button type="button" class="loc-btn" onclick="ipLocate()"><i class="fas fa-globe"></i> IP Geolocation</button>
+<button type="button" class="loc-btn sos-btn" onclick="triggerSOS()"><i class="fas fa-triangle-exclamation"></i> SOS Emergency</button>
 </div>
 <div class="route-planner">
 <h4><i class="fas fa-route"></i> Route Planner</h4>
 <div class="route-inputs">
-<div class="route-input-row"><div class="dot start"></div><input type="text" id="routeStart" placeholder="Start (tap map or type lat,lon)"></div>
-<div class="route-input-row"><div class="dot end"></div><input type="text" id="routeEnd" placeholder="Destination (tap map or type lat,lon)"></div>
+<div class="route-input-row"><div class="dot start"></div><input type="text" id="routeStart" placeholder="Start: address or lat, lon"></div>
+</div>
+<div class="route-input-row"><div class="dot end"></div><input type="text" id="routeEnd" placeholder="Destination: address or lat, lon"></div>
+</div>
+<div class="toggle-row" style="margin:0">
+<div class="toggle-label"><i class="fas fa-phone"></i> SOS auto-dial local emergency</div>
+<div class="toggle-switch on" id="sosAutoDialToggle" onclick="toggleSosAutoDial()"></div>
+</div>
+<div class="toggle-row" style="margin:0">
+<div class="toggle-label"><i class="fas fa-traffic-light"></i> Traffic-aware routing</div>
+<div class="toggle-switch on" id="trafficToggle" onclick="toggleTraffic()"></div>
 </div>
 <div class="vehicle-selector">
 <button class="vehicle-btn active" data-v="car" onclick="selectVehicle('car')"><i class="fas fa-car"></i> Car</button>
@@ -434,8 +523,8 @@ body::before{content:'';position:fixed;top:-50%;left:-50%;width:200%;height:200%
 <button class="vehicle-btn" data-v="truck" onclick="selectVehicle('truck')"><i class="fas fa-truck"></i> Truck</button>
 </div>
 <div class="route-actions">
-<button class="route-btn" id="routeBtn" onclick="findRoute()"><i class="fas fa-directions"></i> Find Route</button>
-<button class="voice-btn" id="voiceBtn" onclick="toggleVoice()"><i class="fas fa-volume-up"></i> Voice</button>
+<button type="button" class="route-btn" id="routeBtn" onclick="findRoute()"><i class="fas fa-directions"></i> Calculate Route</button>
+<button type="button" class="voice-btn" id="voiceBtn" onclick="toggleVoice()"><i class="fas fa-volume-up"></i> Voice Guidance</button>
 </div>
 <div class="route-result" id="routeResult"></div>
 </div>
@@ -444,6 +533,33 @@ body::before{content:'';position:fixed;top:-50%;left:-50%;width:200%;height:200%
 </select>
 <div class="disaster-grid" id="disasterTypes"></div>
 <div class="relief-results" id="reliefResults"></div>
+</div>
+<div class="panel" id="apiPanel">
+<div class="api-explorer">
+<h4><i class="fas fa-plug"></i> API Explorer</h4>
+<p class="api-desc">Test AIM endpoints against this server. Presets load method, URL, and sample body.</p>
+<div class="api-toolbar">
+<select id="apiPreset" class="api-select" onchange="loadApiPreset()">
+<option value="">— Preset endpoint —</option>
+</select>
+</div>
+<div class="api-row">
+<select id="methodSelect" class="api-method" aria-label="HTTP method">
+<option>GET</option>
+<option>POST</option>
+<option>PUT</option>
+<option>PATCH</option>
+<option>DELETE</option>
+</select>
+<input type="text" id="urlBar" class="api-url" placeholder="/health" aria-label="Request URL" value="/health">
+<button type="button" class="route-btn api-send-btn" onclick="sendRequest()"><i class="fas fa-play"></i> Send</button>
+</div>
+<label class="api-label">Request body (JSON)</label>
+<textarea id="reqEditor" class="api-editor" rows="6" spellcheck="false" placeholder="{}"></textarea>
+<div class="api-meta" id="apiMeta"></div>
+<label class="api-label">Response</label>
+<pre id="respOut" class="api-response">Send a request to see the response.</pre>
+</div>
 </div>
 </div>
 </div>

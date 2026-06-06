@@ -20,10 +20,281 @@ let routeStartCoord = null;
 let routeEndCoord = null;
 let currentRoute = null;
 let settingPoint = 'start'; // 'start' or 'end'
+let userLocationContext = null;
+let sosAutoDial = localStorage.getItem('aim_sos_autodial') !== '0';
+let sosCountdownTimer = null;
+let useTraffic = true;
 
 // ========== MOBILE DETECTION ==========
 const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
 const isTablet = /iPad|Android(?!.*Mobile)|Tablet/i.test(navigator.userAgent);
+
+// ========== ACCESSIBILITY (optional larger UI) ==========
+let accessibilityMode = localStorage.getItem('aim_accessibility') === '1';
+
+function applyAccessibility() {
+    document.body.classList.toggle('accessibility-mode', accessibilityMode);
+    const btn = document.getElementById('accessibilityBtn');
+    if (btn) {
+        btn.setAttribute('aria-pressed', accessibilityMode ? 'true' : 'false');
+        btn.classList.toggle('active', accessibilityMode);
+    }
+}
+
+function toggleAccessibility() {
+    accessibilityMode = !accessibilityMode;
+    localStorage.setItem('aim_accessibility', accessibilityMode ? '1' : '0');
+    applyAccessibility();
+    hapticTap();
+}
+
+// ========== SYSTEM STATUS ==========
+async function fetchSystemStatus() {
+    try {
+        const [health, countries, zones, construction] = await Promise.all([
+            fetch('/health'),
+            fetch('/disaster-relief/countries'),
+            fetch('/map/disaster-zones'),
+            fetch('/map/construction-zones')
+        ]);
+        const h = await health.json();
+        const c = await countries.json();
+        const z = await zones.json();
+        const b = await construction.json();
+        updateStatusPills(h);
+        updateFeatureBar(z.total, c.total, b.total);
+    } catch (e) {
+        updateStatusPills(null);
+    }
+}
+
+function updateStatusPills(health) {
+    const online = document.getElementById('statusOnline');
+    const llm = document.getElementById('statusLlm');
+    const relief = document.getElementById('statusRelief');
+    const onlineText = document.getElementById('statusOnlineText');
+    const llmText = document.getElementById('statusLlmText');
+    const reliefText = document.getElementById('statusReliefText');
+
+    if (!health) {
+        if (onlineText) onlineText.textContent = 'Offline';
+        if (online) online.querySelector('.status-dot')?.classList.add('red');
+        return;
+    }
+    if (onlineText) onlineText.textContent = 'Online';
+    if (online) online.querySelector('.status-dot')?.classList.remove('red', 'warn');
+
+    const provider = health.llm_provider && health.llm_provider !== 'none'
+        ? health.llm_provider.split('(')[0].trim()
+        : 'No API key';
+    if (llmText) llmText.textContent = provider;
+    if (llm) {
+        const dot = llm.querySelector('.status-dot');
+        if (dot) {
+            dot.classList.toggle('warn', provider === 'No API key');
+            dot.classList.toggle('red', false);
+        }
+    }
+
+    const keys = health.api_keys_configured || {};
+    if (reliefText) reliefText.textContent = keys.groq || keys.gemini ? 'Relief + AI' : 'Relief only';
+}
+
+function updateFeatureBar(zones, countries, construction) {
+    const z = document.getElementById('statZones');
+    const c = document.getElementById('statCountries');
+    const b = document.getElementById('statConstruction');
+    if (z) z.textContent = zones ?? '—';
+    if (c) c.textContent = countries ?? '—';
+    if (b) b.textContent = construction ?? '—';
+}
+
+function hapticTap() {
+    if (navigator.vibrate) navigator.vibrate(30);
+}
+
+function escapeHtml(str) {
+    const d = document.createElement('div');
+    d.textContent = str;
+    return d.innerHTML;
+}
+
+// ========== SPEAK TO SEARCH ==========
+let speechRecognition = null;
+let isListening = false;
+let voiceSearchSupported = false;
+let selectedVoiceLanguage = localStorage.getItem('aim_voice_language') || 'en-IN';
+
+const VOICE_LANGUAGE_NAMES = {
+    'en-IN': 'English (India)',
+    'hi-IN': 'Hindi',
+    'te-IN': 'Telugu',
+    'ta-IN': 'Tamil',
+    'ml-IN': 'Malayalam',
+    'kn-IN': 'Kannada',
+    'mr-IN': 'Marathi',
+    'bn-IN': 'Bengali',
+    'gu-IN': 'Gujarati',
+    'pa-IN': 'Punjabi',
+    'ur-IN': 'Urdu',
+    'or-IN': 'Odia',
+    'as-IN': 'Assamese',
+    'ne-NP': 'Nepali',
+    'en-US': 'English (US)',
+    'en-GB': 'English (UK)',
+    'es-ES': 'Spanish',
+    'fr-FR': 'French',
+    'de-DE': 'German',
+    'it-IT': 'Italian',
+    'pt-BR': 'Portuguese',
+    'ar-SA': 'Arabic',
+    'zh-CN': 'Chinese',
+    'ja-JP': 'Japanese',
+    'ko-KR': 'Korean'
+};
+
+function getVoiceLanguageName(code = selectedVoiceLanguage) {
+    return VOICE_LANGUAGE_NAMES[code] || code || 'English';
+}
+
+function applyVoiceLanguage() {
+    const sel = document.getElementById('voiceLangSelect');
+    if (sel) sel.value = selectedVoiceLanguage;
+    if (speechRecognition) speechRecognition.lang = selectedVoiceLanguage;
+}
+
+function setVoiceLanguage(lang) {
+    selectedVoiceLanguage = lang || 'en-IN';
+    localStorage.setItem('aim_voice_language', selectedVoiceLanguage);
+    applyVoiceLanguage();
+    updateVoiceSearchUI(false, `Speech language: ${getVoiceLanguageName()}`);
+}
+
+function initVoiceSearch() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+        voiceSearchSupported = false;
+        const btn = document.getElementById('voiceSearchBtn');
+        if (btn) {
+            btn.title = 'Voice not supported in this browser — try Chrome or Edge';
+            btn.style.opacity = '0.5';
+        }
+        return;
+    }
+    voiceSearchSupported = true;
+    speechRecognition = new SR();
+    speechRecognition.continuous = false;
+    speechRecognition.interimResults = true;
+    speechRecognition.lang = selectedVoiceLanguage;
+    speechRecognition.maxAlternatives = 1;
+    applyVoiceLanguage();
+
+    speechRecognition.onstart = () => {
+        isListening = true;
+        updateVoiceSearchUI(true, 'Listening — speak your query');
+        hapticTap();
+    };
+
+    speechRecognition.onresult = (event) => {
+        let transcript = '';
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+            const t = event.results[i][0].transcript;
+            if (event.results[i].isFinal) transcript += t;
+            else interim += t;
+        }
+        const text = (transcript || interim).trim();
+        if (text) {
+            userInput.value = text;
+            updateVoiceSearchUI(true, transcript ? 'Processing…' : 'Receiving audio…');
+        }
+        if (transcript.trim()) {
+            stopVoiceSearch();
+            setTimeout(() => sendQuery(), 400);
+        }
+    };
+
+    speechRecognition.onerror = (event) => {
+        const msgs = {
+            'not-allowed': 'Please allow microphone access',
+            'no-speech': 'I did not hear anything — try again',
+            'aborted': '',
+            'network': 'Network error — check connection'
+        };
+        const msg = msgs[event.error] || 'Could not hear you — tap mic again';
+        stopVoiceSearch();
+        if (msg) {
+            updateVoiceSearchUI(false, msg);
+            showMobileFeedback(msg, 'error');
+        }
+    };
+
+    speechRecognition.onend = () => {
+        if (isListening) stopVoiceSearch();
+    };
+}
+
+function updateVoiceSearchUI(listening, hintText) {
+    const btn = document.getElementById('voiceSearchBtn');
+    const hint = document.getElementById('voiceHint');
+    const icon = document.getElementById('voiceSearchIcon');
+    if (btn) btn.classList.toggle('listening', listening);
+    if (hint) {
+        hint.textContent = hintText || '';
+        hint.classList.toggle('listening', listening);
+    }
+    if (icon) {
+        icon.className = listening ? 'fas fa-circle-notch fa-spin' : 'fas fa-microphone';
+    }
+}
+
+function startVoiceSearch() {
+    if (!voiceSearchSupported) {
+        showMobileFeedback('Use Chrome or Edge for speak-to-search', 'error');
+        return;
+    }
+    applyVoiceLanguage();
+    try {
+        speechRecognition.start();
+    } catch (e) {
+        if (isListening) {
+            stopVoiceSearch();
+            setTimeout(() => startVoiceSearch(), 300);
+        } else {
+            showMobileFeedback('Tap mic again to speak', 'error');
+        }
+    }
+}
+
+function stopVoiceSearch() {
+    isListening = false;
+    updateVoiceSearchUI(false, '');
+    try {
+        if (speechRecognition) speechRecognition.stop();
+    } catch (e) { /* ignore */ }
+}
+
+function toggleVoiceSearch() {
+    hapticTap();
+    if (isListening) {
+        stopVoiceSearch();
+        return;
+    }
+    startVoiceSearch();
+}
+
+function quickVoiceSearch() {
+    switchTab('chat');
+    setTimeout(() => toggleVoiceSearch(), 200);
+}
+
+// ========== RESPONSIVE LAYOUT ==========
+function onResize() {
+    if (map) {
+        map.invalidateSize({ animate: false });
+    }
+    document.documentElement.style.setProperty('--map-h', `${Math.max(200, Math.min(window.innerHeight * 0.38, 450))}px`);
+}
 
 // ========== TOGGLE ==========
 function toggleDeep() {
@@ -31,19 +302,287 @@ function toggleDeep() {
     document.getElementById('toggleSwitch').classList.toggle('on', deepSearch);
 }
 
+function toggleTraffic() {
+    useTraffic = !useTraffic;
+    document.getElementById('trafficToggle')?.classList.toggle('on', useTraffic);
+}
+
+function toggleSosAutoDial() {
+    sosAutoDial = !sosAutoDial;
+    localStorage.setItem('aim_sos_autodial', sosAutoDial ? '1' : '0');
+    document.getElementById('sosAutoDialToggle')?.classList.toggle('on', sosAutoDial);
+}
+
+function setUserLocation(loc) {
+    if (!loc || loc.lat == null || loc.lon == null) return;
+    userLocationContext = {
+        lat: loc.lat,
+        lon: loc.lon,
+        city: loc.city || '',
+        region: loc.region || '',
+        country: loc.country || '',
+        country_code: (loc.country_code || loc.countryCode || '').toUpperCase(),
+        accuracy: loc.accuracy || loc.source || 'unknown',
+        source: loc.source || 'unknown',
+        display_name: loc.display_name || `${loc.city}, ${loc.country}`.replace(/^, |, $/g, ''),
+    };
+    if (userLocationContext.country_code) selCountry = userLocationContext.country_code;
+}
+
+function parseLatLon(input) {
+    const m = input.match(/^(-?\d+\.?\d*)\s*[,;\s]\s*(-?\d+\.?\d*)$/);
+    if (!m) return null;
+    const lat = parseFloat(m[1]);
+    const lon = parseFloat(m[2]);
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+    return { lat, lon };
+}
+
+async function resolveLocationInput(input, label) {
+    const trimmed = (input || '').trim();
+    if (!trimmed) return null;
+
+    const coords = parseLatLon(trimmed);
+    if (coords) {
+        try {
+            const res = await fetch(`/geocode?lat=${coords.lat}&lon=${coords.lon}`);
+            const data = await res.json();
+            const place = data.results?.[0];
+            return {
+                lat: coords.lat,
+                lon: coords.lon,
+                label: place?.display_name || trimmed,
+                city: place?.city,
+                country_code: place?.country_code,
+            };
+        } catch (e) {
+            return { lat: coords.lat, lon: coords.lon, label: trimmed };
+        }
+    }
+
+    const res = await fetch(`/geocode?q=${encodeURIComponent(trimmed)}`);
+    const data = await res.json();
+    if (data.error || !data.results?.length) {
+        throw new Error(`Could not find location: ${trimmed}`);
+    }
+    const best = data.results[0];
+    return {
+        lat: best.lat,
+        lon: best.lon,
+        label: best.display_name || trimmed,
+        city: best.city,
+        country_code: best.country_code,
+    };
+}
+
+function normalizePhoneForDial(number) {
+    return String(number || '').replace(/[^\d+]/g, '');
+}
+
+function dialEmergency(number, displayLabel) {
+    const tel = normalizePhoneForDial(number);
+    if (!tel) {
+        showMobileFeedback('No valid emergency number', 'error');
+        return;
+    }
+    if (isMobile || isTablet) {
+        window.location.href = `tel:${tel}`;
+        speak(`Calling ${displayLabel || number}`);
+    } else {
+        instantDialDesktop(number);
+    }
+}
+
+function getCurrentPositionAsync() {
+    return new Promise((resolve, reject) => {
+        if (!navigator.geolocation) {
+            reject(new Error('Geolocation not supported'));
+            return;
+        }
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+            enableHighAccuracy: true,
+            timeout: 12000,
+            maximumAge: 0,
+        });
+    });
+}
+
+async function fetchSosEmergency(lat, lon) {
+    let url = '/sos/emergency?';
+    if (lat != null && lon != null) {
+        url += `lat=${lat}&lon=${lon}`;
+    } else if (userLocationContext?.country_code) {
+        url += `country=${userLocationContext.country_code}`;
+    }
+    const res = await fetch(url);
+    return res.json();
+}
+
+// ========== API EXPLORER ==========
+const API_PRESETS = [
+    { id: 'health', label: 'GET /health', method: 'GET', path: '/health', body: null },
+    { id: 'info', label: 'GET /api/info', method: 'GET', path: '/api/info', body: null },
+    { id: 'chat', label: 'GET /deep-answer', method: 'GET', path: '/deep-answer?user_query=earthquake+safety+tips&deep_search=false', body: null },
+    { id: 'relief', label: 'GET /disaster-relief', method: 'GET', path: '/disaster-relief?country=IN&disaster_type=flood', body: null },
+    { id: 'countries', label: 'GET /disaster-relief/countries', method: 'GET', path: '/disaster-relief/countries', body: null },
+    { id: 'zones', label: 'GET /map/disaster-zones', method: 'GET', path: '/map/disaster-zones', body: null },
+    { id: 'construction', label: 'GET /map/construction-zones', method: 'GET', path: '/map/construction-zones', body: null },
+    { id: 'locate', label: 'GET /locate-me', method: 'GET', path: '/locate-me', body: null },
+    { id: 'route', label: 'GET /route', method: 'GET', path: '/route?start_lat=28.61&start_lon=77.21&end_lat=28.70&end_lon=77.35&vehicle=car&use_traffic=true', body: null },
+    { id: 'traffic', label: 'GET /traffic/status', method: 'GET', path: '/traffic/status?lat=28.61&lon=77.21', body: null },
+    {
+        id: 'share',
+        label: 'POST /route/share',
+        method: 'POST',
+        path: '/route/share',
+        body: JSON.stringify({
+            route_id: 'demo-route',
+            distance_km: 12.5,
+            duration_min: 25,
+            vehicle: 'car',
+            geometry: { type: 'LineString', coordinates: [[77.21, 28.61], [77.35, 28.7]] }
+        }, null, 2)
+    }
+];
+
+let apiPresetsLoaded = false;
+
+function initApiExplorer() {
+    if (apiPresetsLoaded) return;
+    const sel = document.getElementById('apiPreset');
+    if (!sel) return;
+    API_PRESETS.forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.label;
+        sel.appendChild(opt);
+    });
+    apiPresetsLoaded = true;
+    const base = window.location.origin;
+    const urlBar = document.getElementById('urlBar');
+    if (urlBar && !urlBar.value.startsWith('http')) {
+        urlBar.dataset.base = base;
+    }
+}
+
+function loadApiPreset() {
+    const id = document.getElementById('apiPreset')?.value;
+    if (!id) return;
+    const preset = API_PRESETS.find(p => p.id === id);
+    if (!preset) return;
+    document.getElementById('methodSelect').value = preset.method;
+    document.getElementById('urlBar').value = preset.path;
+    document.getElementById('reqEditor').value = preset.body || '';
+}
+
+function resolveRequestUrl(raw) {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return window.location.origin + '/health';
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return trimmed;
+    const base = window.location.origin.replace(/\/$/, '');
+    return base + (trimmed.startsWith('/') ? trimmed : '/' + trimmed);
+}
+
+async function sendRequest() {
+    const method = document.getElementById('methodSelect').value;
+    const url = resolveRequestUrl(document.getElementById('urlBar').value);
+    const bodyRaw = document.getElementById('reqEditor').value.trim();
+    const respOut = document.getElementById('respOut');
+    const apiMeta = document.getElementById('apiMeta');
+    const sendBtn = document.querySelector('.api-send-btn');
+
+    respOut.textContent = 'Sending…';
+    respOut.classList.remove('error');
+    if (apiMeta) apiMeta.textContent = `${method} ${url}`;
+    if (sendBtn) {
+        sendBtn.disabled = true;
+        sendBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+    }
+
+    const options = {
+        method,
+        headers: { Accept: 'application/json' }
+    };
+
+    const hasBody = method !== 'GET' && method !== 'DELETE' && method !== 'HEAD';
+    if (hasBody && bodyRaw) {
+        try {
+            JSON.parse(bodyRaw);
+            options.headers['Content-Type'] = 'application/json';
+            options.body = bodyRaw;
+        } catch (e) {
+            respOut.textContent = 'Invalid JSON in request body:\n' + e.message;
+            respOut.classList.add('error');
+            resetApiSendBtn(sendBtn);
+            return;
+        }
+    } else if (hasBody && !bodyRaw) {
+        options.headers['Content-Type'] = 'application/json';
+        options.body = '{}';
+    }
+
+    const start = performance.now();
+    try {
+        const res = await fetch(url, options);
+        const elapsed = Math.round(performance.now() - start);
+        const contentType = res.headers.get('content-type') || '';
+        let displayText;
+        let data = null;
+
+        if (contentType.includes('application/json')) {
+            data = await res.json();
+            displayText = JSON.stringify(data, null, 2);
+        } else {
+            displayText = await res.text();
+        }
+
+        respOut.classList.toggle('error', !res.ok);
+        respOut.textContent = displayText;
+        if (apiMeta) {
+            apiMeta.textContent = `${method} ${url} — ${res.status} ${res.statusText} (${elapsed} ms)`;
+        }
+    } catch (err) {
+        respOut.classList.add('error');
+        respOut.textContent = 'Request failed:\n' + (err.message || String(err));
+        if (apiMeta) apiMeta.textContent = `${method} ${url} — Error`;
+    } finally {
+        resetApiSendBtn(sendBtn);
+    }
+}
+
+function resetApiSendBtn(btn) {
+    if (!btn) return;
+    btn.disabled = false;
+    btn.innerHTML = '<i class="fas fa-play"></i> Send';
+}
+
 // ========== TAB SWITCH ==========
 function switchTab(tab) {
-    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.tab').forEach(t => {
+        t.classList.remove('active');
+        t.setAttribute('aria-selected', 'false');
+    });
     document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+
+    const tabs = document.querySelectorAll('.tab');
     if (tab === 'chat') {
-        document.querySelector('.tab').classList.add('active');
+        tabs[0].classList.add('active');
+        tabs[0].setAttribute('aria-selected', 'true');
         document.getElementById('chatPanel').classList.add('active');
-    } else {
-        document.querySelectorAll('.tab')[1].classList.add('active');
+    } else if (tab === 'disaster') {
+        tabs[1].classList.add('active');
+        tabs[1].setAttribute('aria-selected', 'true');
         document.getElementById('disasterPanel').classList.add('active');
         loadCountries();
-        if (map) setTimeout(() => map.invalidateSize({animate: true}), 50);
+        fetchSystemStatus();
+        if (map) setTimeout(() => map.invalidateSize({ animate: true }), 100);
+    } else if (tab === 'api') {
+        tabs[2].classList.add('active');
+        tabs[2].setAttribute('aria-selected', 'true');
+        document.getElementById('apiPanel').classList.add('active');
+        initApiExplorer();
     }
+    hapticTap();
 }
 
 // ========== ENHANCED SEARCH ==========
@@ -61,9 +600,9 @@ function showSearchSuggestions() {
     
     if (suggestions.length > 0) {
         suggestionsDiv.innerHTML = suggestions.map(s => `
-            <div class="search-suggestion" onclick="selectSuggestion('${s.text}')">
+            <div class="search-suggestion" role="button" tabindex="0" data-text="${escapeHtml(s.text)}" onclick="selectSuggestion(this.dataset.text)">
                 <i class="fas ${s.icon}"></i>
-                <span>${s.text}</span>
+                <span>${escapeHtml(s.text)}</span>
             </div>
         `).join('');
         suggestionsDiv.classList.add('show');
@@ -97,12 +636,11 @@ function selectSuggestion(text) {
 
 function quickSearch(type) {
     const queries = {
-        navigation: 'How do I get directions to my destination?',
-        emergency: 'What are the emergency numbers in my area?',
-        weather: 'What is the current weather forecast?',
-        traffic: 'What are the current traffic conditions?'
+        navigation: 'How do I calculate an optimal evacuation route with traffic and construction warnings?',
+        emergency: 'List emergency and disaster relief contact numbers for my current country.',
+        disaster: 'What disaster types are detected in this system and how should I prepare?',
+        traffic: 'What are current traffic conditions affecting my route?'
     };
-    
     userInput.value = queries[type] || '';
     sendQuery();
 }
@@ -116,13 +654,35 @@ document.addEventListener('click', (e) => {
 });
 
 // ========== CHAT ==========
-function quickAsk(el) { 
-    userInput.value = el.textContent; 
-    if (isMobile || isTablet) {
-        // Mobile: hide keyboard after selection
-        userInput.blur();
+function quickAskText(text) {
+    userInput.value = text;
+    hapticTap();
+    if (isMobile || isTablet) userInput.blur();
+    sendQuery();
+}
+
+function quickAsk(el) {
+    quickAskText(el.textContent.trim());
+}
+
+function appendReliefSummary(relief) {
+    const contacts = relief.emergency_contacts;
+    if (!contacts || contacts.error) return;
+    const em = contacts.emergency_numbers || {};
+    const dtype = relief.disaster_type || 'general';
+    let html = `<div class="ai-label"><i class="fas fa-kit-medical"></i> Relief Intel</div>`;
+    html += `<p style="margin-bottom:8px">${escapeHtml(relief.message || '')}</p>`;
+    if (em.unified) html += `<p><strong>Emergency:</strong> ${escapeHtml(em.unified)}</p>`;
+    if (contacts.disaster_specific) {
+        const ds = contacts.disaster_specific;
+        html += `<p><strong>${escapeHtml(ds.type)}:</strong> ${escapeHtml(ds.helpline)} (${escapeHtml(ds.agency)})</p>`;
     }
-    sendQuery(); 
+    const div = document.createElement('div');
+    div.className = 'msg ai';
+    div.style.borderColor = 'rgba(255,165,0,.3)';
+    div.innerHTML = html;
+    chatArea.appendChild(div);
+    chatArea.scrollTop = chatArea.scrollHeight;
 }
 
 function addMsg(text, sender, badges) {
@@ -171,32 +731,40 @@ function updateHistory(q, mode, cached) {
 }
 
 async function sendQuery() {
+    stopVoiceSearch();
     const input = userInput.value.trim();
-    if (!input) return;
-    addMsg(input, 'user'); 
+    if (!input) {
+        showMobileFeedback('Enter a question or use voice search', 'error');
+        return;
+    }
+    addMsg(input, 'user');
     userInput.value = '';
-    sendBtn.disabled = true; 
+    sendBtn.disabled = true;
     sendBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+    hapticTap();
     addTyping();
     try {
-        const res = await fetch(`/deep-answer?user_query=${encodeURIComponent(input)}&deep_search=${deepSearch}`);
+        const res = await fetch(`/deep-answer?user_query=${encodeURIComponent(input)}&deep_search=${deepSearch}&response_language=${encodeURIComponent(selectedVoiceLanguage)}`);
         if (!res.ok) throw new Error(`Server error: ${res.status}`);
         const data = await res.json();
         removeTyping();
-        addMsg(data.answer, 'ai', { 
-            mode_used: data.mode_used, 
-            cached: data.cached, 
-            search: data.search_used, 
-            disaster: data.disaster_type 
+        addMsg(data.answer, 'ai', {
+            mode_used: data.mode_used,
+            cached: data.cached,
+            search: data.search_used,
+            disaster: data.disaster_type
         });
+        if (data.relief_info && data.relief_info.emergency_contacts) {
+            appendReliefSummary(data.relief_info);
+        }
         updateHistory(input, data.mode_used, data.cached);
     } catch (err) {
         removeTyping();
         addMsg('Connection failed. ' + (err.message.includes('Failed to fetch') ? 'Server not running.' : err.message), 'ai');
     } finally {
-        sendBtn.disabled = false; 
+        sendBtn.disabled = false;
         sendBtn.innerHTML = '<i class="fas fa-paper-plane"></i> Ask';
-        if (!isMobile) userInput.focus();
+        if (!isMobile && !isTablet) userInput.focus();
     }
 }
 
@@ -425,30 +993,42 @@ function selectVehicle(v) {
 }
 
 async function findRoute() {
-    // Parse coordinates from inputs
     const startInput = document.getElementById('routeStart').value.trim();
     const endInput = document.getElementById('routeEnd').value.trim();
-    
+
     if (!startInput || !endInput) {
-        speak('Please set start and destination points.');
+        speak('Set start and destination.');
         showMobileFeedback('Set start and destination', 'error');
         return;
     }
-    
-    const parseCoord = (s) => {
-        const parts = s.split(',').map(p => parseFloat(p.trim()));
-        return { lat: parts[0], lon: parts[1] };
-    };
-    
-    const start = parseCoord(startInput);
-    const end = parseCoord(endInput);
-    
+
     const btn = document.getElementById('routeBtn');
-    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Calculating...';
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Resolving…';
     btn.disabled = true;
-    
+
     try {
-        const res = await fetch(`/route?start_lat=${start.lat}&start_lon=${start.lon}&end_lat=${end.lat}&end_lon=${end.lon}&vehicle=${selectedVehicle}&use_traffic=true`);
+        const start = await resolveLocationInput(startInput, 'start');
+        const end = await resolveLocationInput(endInput, 'end');
+        if (!start || !end) throw new Error('Invalid start or destination');
+
+        document.getElementById('routeStart').value = start.label || `${start.lat}, ${start.lon}`;
+        document.getElementById('routeEnd').value = end.label || `${end.lat}, ${end.lon}`;
+        routeStartCoord = { lat: start.lat, lon: start.lon };
+        routeEndCoord = { lat: end.lat, lon: end.lon };
+
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Calculating…';
+
+        const qs = new URLSearchParams({
+            start_lat: start.lat,
+            start_lon: start.lon,
+            end_lat: end.lat,
+            end_lon: end.lon,
+            vehicle: selectedVehicle,
+            use_traffic: useTraffic,
+            start_label: start.label || '',
+            end_label: end.label || '',
+        });
+        const res = await fetch(`/route?${qs}`);
         const data = await res.json();
         
         if (data.error) {
@@ -512,8 +1092,8 @@ async function findRoute() {
         }, 20);
         
         // Add A/B markers
-        L.marker([start.lat, start.lon], {icon: makeStartIcon()}).addTo(map).bindPopup('<b>Start</b>');
-        L.marker([end.lat, end.lon], {icon: makeEndIcon()}).addTo(map).bindPopup('<b>Destination</b>');
+        L.marker([start.lat, start.lon], {icon: makeStartIcon()}).addTo(map).bindPopup(`<b>Start</b><br>${escapeHtml(data.start?.label || '')}`);
+        L.marker([end.lat, end.lon], {icon: makeEndIcon()}).addTo(map).bindPopup(`<b>Destination</b><br>${escapeHtml(data.end?.label || '')}`);
         
         // Show enhanced route result with traffic info
         showRouteResult(data);
@@ -534,12 +1114,12 @@ async function findRoute() {
         layersVisible.route = true;
         document.querySelector('.layer-btn[onclick="toggleLayer(\'route\')"]').classList.add('active');
         
-    } catch(e) {
-        speak('Routing failed. Check your coordinates.');
-        showMobileFeedback('Routing failed', 'error');
+    } catch (e) {
+        speak(e.message || 'Routing failed');
+        showMobileFeedback(e.message || 'Routing failed', 'error');
         console.error(e);
     } finally {
-        btn.innerHTML = '<i class="fas fa-directions"></i> Find Route';
+        btn.innerHTML = '<i class="fas fa-directions"></i> Calculate Route';
         btn.disabled = false;
     }
 }
@@ -547,8 +1127,16 @@ async function findRoute() {
 function showRouteResult(data) {
     const rr = document.getElementById('routeResult');
     rr.classList.add('show');
-    
-    // Traffic indicator
+
+    let summaryHtml = '';
+    if (data.start?.label || data.end?.label) {
+        summaryHtml = `<div class="route-summary">
+            <div><i class="fas fa-circle" style="color:var(--green);font-size:.5rem"></i> <strong>From:</strong> ${escapeHtml(data.start?.label || 'Start')}</div>
+            <div><i class="fas fa-circle" style="color:var(--accent);font-size:.5rem"></i> <strong>To:</strong> ${escapeHtml(data.end?.label || 'End')}</div>
+            <div style="margin-top:4px;opacity:.8">${escapeHtml(data.accuracy || '')} · ${data.step_count || data.steps?.length || 0} detailed steps</div>
+        </div>`;
+    }
+
     let trafficHtml = '';
     if (data.traffic && data.traffic.enabled) {
         const status = data.traffic.status;
@@ -583,16 +1171,35 @@ function showRouteResult(data) {
     let stepsHtml = '';
     data.steps.forEach((s, idx) => {
         const dirIcon = getDirectionIcon(s.type, s.modifier);
-        const trafficBadge = s.traffic_adjusted ? '<span style="color:var(--orange);font-size:.6rem">⚠️</span>' : '';
-        stepsHtml += `<div class="route-step" onclick="highlightStep(${idx})"><div class="step-icon"><i class="fas fa-${dirIcon}"></i></div><span>${s.instruction || 'Continue'} ${trafficBadge}</span><span class="step-dist">${s.distance > 1000 ? (s.distance/1000).toFixed(1)+'km' : s.distance+'m'}</span></div>`;
+        const trafficBadge = s.traffic_adjusted ? '<span style="color:var(--orange);font-size:.6rem"> · traffic</span>' : '';
+        const roadLine = s.road ? `<span class="step-meta">${escapeHtml(s.road)}</span>` : '';
+        const meta = `<span class="step-meta">${s.distance_label || ''} · ${s.duration_label || ''} · total ${s.cumulative_km || 0} km</span>`;
+        stepsHtml += `<div class="route-step" onclick="highlightStep(${idx})" data-lat="${s.location?.[1] || ''}" data-lon="${s.location?.[0] || ''}">
+            <div class="step-icon"><i class="fas fa-${dirIcon}"></i></div>
+            <span><span class="step-num">#${s.step || idx + 1}</span>${escapeHtml(s.instruction || 'Continue')}${trafficBadge}${roadLine}${meta}</span>
+        </div>`;
     });
     
     // Construction warnings with impact levels
     let warnHtml = '';
-    data.construction_warnings.forEach(w => {
+    (data.construction_warnings || []).forEach(w => {
         const impactColor = w.impact === 'high' ? 'var(--accent)' : 'var(--orange)';
-        warnHtml += `<div class="construction-warn" style="border-color:${impactColor}"><i class="fas fa-hard-hat"></i> ${w.name}: ${w.desc}${w.restrictions.length ? ' (Restrictions: '+w.restrictions.join(', ')+')' : ''}</div>`;
+        const dist = w.distance_from_route_km != null ? ` (${w.distance_from_route_km} km from route)` : '';
+        warnHtml += `<div class="construction-warn" style="border-color:${impactColor}"><i class="fas fa-hard-hat"></i> ${escapeHtml(w.name)}: ${escapeHtml(w.desc)}${dist}${w.restrictions?.length ? ' · Restrictions: ' + w.restrictions.join(', ') : ''}</div>`;
     });
+
+    let hazardHtml = '';
+    (data.disaster_hazards || []).forEach(h => {
+        hazardHtml += `<div class="hazard-warn"><i class="fas fa-triangle-exclamation"></i> <strong>${escapeHtml(h.type)}</strong> — ${escapeHtml(h.name)} (${h.severity}) · ${h.distance_from_route_km} km from route<br><span style="opacity:.85">${escapeHtml(h.desc)}</span></div>`;
+    });
+
+    let destReliefHtml = '';
+    const dem = data.destination_relief?.emergency;
+    if (dem?.unified) {
+        const demSafe = String(dem.unified).replace(/'/g, "\\'");
+        destReliefHtml = `<div class="construction-warn" style="border-color:var(--green)"><i class="fas fa-phone"></i> Destination emergency: <strong>${escapeHtml(dem.unified)}</strong>
+            <button type="button" class="share-btn" style="margin-top:6px" onclick="instantDial('${demSafe}')"><i class="fas fa-phone"></i> Call</button></div>`;
+    }
     
     // Alternatives suggestions
     let alternativesHtml = '';
@@ -612,17 +1219,15 @@ function showRouteResult(data) {
     `;
     
     rr.innerHTML = `
+        ${summaryHtml}
         ${trafficHtml}
-        <div class="route-stats">
-            ${statsHtml}
-        </div>
+        <div class="route-stats">${statsHtml}</div>
         <div class="route-steps">${stepsHtml}</div>
+        ${hazardHtml}
         ${warnHtml}
+        ${destReliefHtml}
         ${alternativesHtml}
-        <div class="share-section">
-            ${shareBtn}
-            ${exportBtns}
-        </div>
+        <div class="share-section">${shareBtn}${exportBtns}</div>
     `;
 }
 
@@ -728,16 +1333,16 @@ function animateVehicle(coords) {
 }
 
 function highlightStep(idx) {
-    // Voice: step
     const steps = document.querySelectorAll('.route-step');
-    if (steps[idx]) {
-        const text = steps[idx].querySelector('span')?.textContent || '';
-        speak(text);
-        
-        // Mobile: highlight current step
-        steps.forEach((s, i) => {
-            s.style.background = i === idx ? 'rgba(0,210,255,.2)' : '';
-        });
+    const el = steps[idx];
+    if (!el) return;
+    const text = el.querySelector('span')?.textContent || '';
+    speak(text);
+    steps.forEach((s, i) => { s.style.background = i === idx ? 'rgba(0,210,255,.2)' : ''; });
+    const lat = parseFloat(el.dataset.lat);
+    const lon = parseFloat(el.dataset.lon);
+    if (map && !isNaN(lat) && !isNaN(lon)) {
+        map.panTo([lat, lon], { animate: true });
     }
 }
 
@@ -789,29 +1394,26 @@ function browserLocate() {
     navigator.geolocation.getCurrentPosition(
         async (pos) => {
             const lat = pos.coords.latitude, lon = pos.coords.longitude;
+            const acc = Math.round(pos.coords.accuracy || 0);
             initMap(lat, lon);
-            showMapOverlay(`${lat.toFixed(4)}, ${lon.toFixed(4)}`);
-            
-            // Set as route start
             routeStartCoord = { lat, lon };
             document.getElementById('routeStart').value = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
             settingPoint = 'end';
-            
+
             try {
-                const rg = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}&format=json`);
-                const rd = await rg.json();
-                const cc = rd.address?.country_code?.toUpperCase() || '';
-                const city = rd.address?.city || rd.address?.town || rd.address?.village || '';
-                const country = rd.address?.country || '';
-                showMapOverlay(`${city}, ${country}`);
-                if (cc) {
-                    selCountry = cc;
-                    document.getElementById('countrySelect').value = cc;
-                    const rr = await fetch(`/disaster-relief?country=${cc}`);
-                    showRelief(await rr.json(), {city, country, lat, lon, timezone: rd.address?.state || ''});
+                const geo = await (await fetch(`/geocode?lat=${lat}&lon=${lon}`)).json();
+                const place = geo.results?.[0] || {};
+                setUserLocation({ ...place, lat, lon, accuracy: `${acc}m`, source: 'gps' });
+                showMapOverlay(place.display_name || `${lat.toFixed(4)}, ${lon.toFixed(4)}`);
+                if (place.country_code) {
+                    document.getElementById('countrySelect').value = place.country_code;
+                    showRelief(await (await fetch(`/disaster-relief?country=${place.country_code}`)).json(), {
+                        city: place.city, country: place.country, lat, lon,
+                    });
                 }
-            } catch(e) { 
-                showMapOverlay('Reverse geocoding failed'); 
+            } catch (e) {
+                setUserLocation({ lat, lon, source: 'gps', accuracy: `${acc}m` });
+                showMapOverlay(`${lat.toFixed(4)}, ${lon.toFixed(4)}`);
             }
             
             btn.innerHTML = '<i class="fas fa-crosshairs"></i> Locate Me';
@@ -839,15 +1441,24 @@ async function ipLocate() {
         const loc = data.location;
         
         if (loc.latitude && loc.longitude) {
-            // Enhanced location display with precision
             const locationText = `${loc.city}, ${loc.region}, ${loc.country}`;
-            const precision = data.accuracy || 'Unknown';
-            const method = data.method || 'IP Detection';
-            
+            setUserLocation({
+                lat: loc.latitude,
+                lon: loc.longitude,
+                city: loc.city,
+                region: loc.region,
+                country: loc.country,
+                country_code: loc.country_code,
+                source: 'ip',
+                accuracy: data.accuracy || 'city',
+            });
             showOnMap(loc.latitude, loc.longitude, locationText);
             showMapOverlay(locationText);
             routeStartCoord = { lat: loc.latitude, lon: loc.longitude };
             document.getElementById('routeStart').value = `${loc.latitude}, ${loc.longitude}`;
+            if (loc.country_code) {
+                document.getElementById('countrySelect').value = loc.country_code;
+            }
             
             // Enhanced feedback with precision info
             const feedbackMsg = `Located: ${loc.city} (${precision})`;
@@ -871,7 +1482,9 @@ async function ipLocate() {
         }
     } catch(e) {
         console.error('IP locate error:', e);
-        btn.innerHTML = '<i class="fas fa-globe"></i> IP Detect'; 
+        showMobileFeedback('IP location failed', 'error');
+    } finally {
+        if (btn) btn.innerHTML = '<i class="fas fa-globe"></i> IP Detect';
     }
 }
 
@@ -970,206 +1583,140 @@ function showRelief(data, loc) {
 }
 
 // ========== SOS EMERGENCY ==========
+function cancelSosCountdown() {
+    if (sosCountdownTimer) {
+        clearInterval(sosCountdownTimer);
+        sosCountdownTimer = null;
+    }
+    document.getElementById('sosOverlay')?.remove();
+}
+
+function renderSosReliefPanel(sosData) {
+    const relief = sosData.relief || {};
+    const em = sosData.emergency_numbers || relief.emergency_numbers || {};
+    const loc = sosData.location || {};
+    const rr = document.getElementById('reliefResults');
+    rr.classList.add('show');
+
+    const locLabel = [loc.city, loc.region, loc.country || sosData.country_name].filter(Boolean).join(', ') || 'Your area';
+    let html = `<h3 style="color:#e94560"><i class="fas fa-triangle-exclamation"></i> SOS — ${escapeHtml(locLabel)}</h3>`;
+    html += `<p style="font-size:.8rem;color:var(--text2);margin-bottom:10px">Location source: ${escapeHtml(loc.source || 'network')} · Country: ${escapeHtml(sosData.country_code || '')}</p>`;
+
+    const addDialRow = (label, num) => {
+        if (!num) return;
+        const safe = String(num).replace(/'/g, "\\'");
+        html += `<div class="relief-row"><span class="rlabel">${label}</span>
+            <button type="button" class="share-btn" onclick="instantDial('${safe}')"><i class="fas fa-phone"></i> ${escapeHtml(num)}</button></div>`;
+    };
+
+    if (em.unified || sosData.primary_display) {
+        const primary = sosData.primary_display || em.unified;
+        html += `<div style="text-align:center;margin:12px 0">
+            <button type="button" class="route-btn" style="width:100%" onclick="instantDial('${String(primary).replace(/'/g, "\\'")}')">
+                <i class="fas fa-phone-alt"></i> Call ${escapeHtml(primary)} (local emergency)
+            </button></div>`;
+    }
+    addDialRow('<i class="fas fa-shield-alt"></i> Police', em.police);
+    addDialRow('<i class="fas fa-fire"></i> Fire', em.fire);
+    addDialRow('<i class="fas fa-ambulance"></i> Ambulance', em.ambulance);
+
+    if (relief.disaster_specific) {
+        const ds = relief.disaster_specific;
+        html += `<div class="disaster-alert"><div class="alert-title">${escapeHtml(ds.type)} helpline</div>
+            <div class="relief-row"><span class="rlabel">${escapeHtml(ds.agency)}</span><span class="rvalue">${escapeHtml(ds.helpline)}</span></div></div>`;
+    }
+    rr.innerHTML = html;
+}
+
 async function triggerSOS() {
-    showMobileFeedback('SOS ACTIVATED', 'error');
-    speak('Emergency SOS activated. Getting emergency contacts.');
-    
-    // Enhanced SOS visual effects
-    const flash = document.createElement('div');
-    flash.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(233,69,96,.15);z-index:99999;pointer-events:none;animation:pulse 1s infinite';
-    document.body.appendChild(flash);
-    
-    // Add SOS overlay with countdown
-    const sosOverlay = document.createElement('div');
-    sosOverlay.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100000;background:rgba(0,0,0,.9);color:#fff;padding:30px;border-radius:20px;text-align:center;border:3px solid #e94560;box-shadow:0 0 30px rgba(233,69,96,.8)';
-    sosOverlay.innerHTML = '<div style="font-size:2rem;font-weight:800;margin-bottom:10px"><i class="fas fa-exclamation-triangle"></i> SOS</div><div style="font-size:1.2rem">Emergency Mode Active</div>';
-    document.body.appendChild(sosOverlay);
-    
-    // Auto-dial after 3 seconds
-    let countdown = 3;
-    const countdownInterval = setInterval(() => {
-        countdown--;
-        if (countdown <= 0) {
-            clearInterval(countdownInterval);
-            if (sosOverlay.parentNode) document.body.removeChild(sosOverlay);
-        }
-    }, 1000);
-    
-    setTimeout(() => { if (flash.parentNode) document.body.removeChild(flash); }, 8000);
-    
+    hapticTap();
+    speak('SOS activated. Locating you and loading local emergency numbers.');
+    showMobileFeedback('SOS — acquiring location', 'error');
+
+    let lat = userLocationContext?.lat;
+    let lon = userLocationContext?.lon;
+
     try {
-        let locData = null;
-        try { locData = await (await fetch('/locate-me')).json(); } catch(e) {}
-        const loc = locData?.location;
-        const cc = loc?.country_code || selCountry || 'IN';
-        const data = await (await fetch(`/disaster-relief?country=${cc}`)).json();
-        const rr = document.getElementById('reliefResults');
-        rr.classList.add('show');
-        
-        let html = `<h3 style="color:#e94560;font-size:1.3rem;text-align:center;margin-bottom:15px"><i class="fas fa-exclamation-triangle"></i> EMERGENCY - ${loc?.city||'Unknown'}, ${loc?.country||'Unknown'}</h3>`;
-        
-        if (data.emergency_numbers) {
-            const em = data.emergency_numbers;
-            html += '<div style="background:linear-gradient(135deg,rgba(233,69,96,.1),rgba(233,69,96,.05));border:2px solid rgba(233,69,96,.3);border-radius:15px;padding:20px;margin:8px 0;box-shadow:0 4px 20px rgba(233,69,96,.2)">';
-            html += '<div style="color:#e94560;font-weight:800;font-size:1rem;margin-bottom:12px;text-align:center">🚨 EMERGENCY CONTACTS 🚨</div>';
-            
-            // Primary emergency number with instant dial
-            if (em.unified) {
-                html += `
-                    <div style="text-align:center;margin-bottom:15px">
-                        <button onclick="instantDial('${em.unified}')" style="
-                            background:linear-gradient(135deg,#e94560,#ff6b6b);
-                            color:white;
-                            border:none;
-                            padding:20px 40px;
-                            font-size:1.5rem;
-                            font-weight:800;
-                            border-radius:15px;
-                            cursor:pointer;
-                            box-shadow:0 4px 20px rgba(233,69,96,.4);
-                            animation:emergencyPulse 1s infinite;
-                            margin-bottom:10px;
-                        "><i class="fas fa-phone-alt"></i> CALL ${em.unified}</button>
-                        <div style="color:rgba(255,255,255,.7);font-size:.9rem">⚡ ONE-TAP EMERGENCY ⚡</div>
-                    </div>
-                `;
-            }
-            
-            // Secondary emergency numbers
-            if (em.police) html += `
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-                    <span style="color:#fff;font-weight:600"><i class="fas fa-shield-alt"></i> Police</span>
-                    <button onclick="instantDial('${em.police}')" style="
-                        background:rgba(78,204,163,.2);
-                        color:#4ecca3;
-                        border:1px solid #4ecca3;
-                        padding:8px 16px;
-                        border-radius:8px;
-                        cursor:pointer;
-                        font-weight:600;
-                    "><i class="fas fa-phone"></i> ${em.police}</button>
-                </div>
-            `;
-            if (em.fire) html += `
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-                    <span style="color:#fff;font-weight:600"><i class="fas fa-fire"></i> Fire</span>
-                    <button onclick="instantDial('${em.fire}')" style="
-                        background:rgba(255,165,0,.2);
-                        color:#ffa502;
-                        border:1px solid #ffa502;
-                        padding:8px 16px;
-                        border-radius:8px;
-                        cursor:pointer;
-                        font-weight:600;
-                    "><i class="fas fa-phone"></i> ${em.fire}</button>
-                </div>
-            `;
-            if (em.ambulance) html += `
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-                    <span style="color:#fff;font-weight:600"><i class="fas fa-ambulance"></i> Ambulance</span>
-                    <button onclick="instantDial('${em.ambulance}')" style="
-                        background:rgba(255,255,255,.1);
-                        color:#fff;
-                        border:1px solid rgba(255,255,255,.3);
-                        padding:8px 16px;
-                        border-radius:8px;
-                        cursor:pointer;
-                        font-weight:600;
-                    "><i class="fas fa-phone"></i> ${em.ambulance}</button>
-                </div>
-            `;
-            html += '</div>';
-            
-            // Voice announcement with countdown
-            setTimeout(() => {
-                speak(`Emergency! Calling ${em.unified} in 3 seconds. Police: ${em.police}. Fire: ${em.fire}. Ambulance: ${em.ambulance}.`);
-            }, 1000);
+        const pos = await getCurrentPositionAsync();
+        lat = pos.coords.latitude;
+        lon = pos.coords.longitude;
+        setUserLocation({
+            lat, lon,
+            accuracy: `${Math.round(pos.coords.accuracy || 0)}m`,
+            source: 'gps',
+        });
+        try {
+            const geo = await (await fetch(`/geocode?lat=${lat}&lon=${lon}`)).json();
+            if (geo.results?.[0]) setUserLocation({ ...geo.results[0], lat, lon, source: 'gps' });
+        } catch (e) { /* ignore */ }
+    } catch (e) {
+        if (!lat && userLocationContext) {
+            lat = userLocationContext.lat;
+            lon = userLocationContext.lon;
         }
-        
-        // Special helplines with instant dial
-        if (data.special_helplines) {
-            html += '<div style="margin-top:15px;background:rgba(147,51,234,.1);border:1px solid rgba(147,51,234,.3);border-radius:12px;padding:15px">';
-            html += '<div style="color:#9333ea;font-weight:700;font-size:.9rem;margin-bottom:10px;text-align:center">🆘 SPECIAL HELPLINES 🆘</div>';
-            for (const [k,v] of Object.entries(data.special_helplines)) {
-                const label = k.replace(/_/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
-                html += `
-                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-                        <span style="color:#fff;font-weight:600">${label}</span>
-                        <button onclick="instantDial('${v}')" style="
-                            background:rgba(147,51,234,.2);
-                            color:#9333ea;
-                            border:1px solid #9333ea;
-                            padding:6px 12px;
-                            border-radius:6px;
-                            cursor:pointer;
-                            font-weight:600;
-                            font-size:.8rem;
-                        "><i class="fas fa-phone"></i> ${v}</button>
-                    </div>
-                `;
+    }
+
+    let sosData;
+    try {
+        sosData = await fetchSosEmergency(lat, lon);
+    } catch (e) {
+        showMobileFeedback('Could not load emergency numbers', 'error');
+        return;
+    }
+
+    renderSosReliefPanel(sosData);
+    switchTab('disaster');
+
+    const primary = sosData.primary_display || sosData.primary_dial || '112';
+    const overlay = document.createElement('div');
+    overlay.id = 'sosOverlay';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;padding:20px';
+    overlay.innerHTML = `
+        <div style="background:#1a1a2e;border:2px solid #e94560;border-radius:16px;padding:28px;max-width:360px;width:100%;text-align:center;color:#fff">
+            <div style="font-size:1.4rem;font-weight:800;color:#e94560;margin-bottom:8px"><i class="fas fa-triangle-exclamation"></i> Emergency SOS</div>
+            <div style="font-size:.9rem;opacity:.85;margin-bottom:12px">${escapeHtml([sosData.location?.city, sosData.country_name].filter(Boolean).join(', '))}</div>
+            <div style="font-size:1.1rem;margin-bottom:8px">Local emergency: <strong>${escapeHtml(primary)}</strong></div>
+            <div class="sos-countdown" id="sosCountdownNum">${sosAutoDial ? '5' : '—'}</div>
+            <p style="font-size:.8rem;opacity:.75;margin-bottom:16px">${sosAutoDial ? 'Auto-dial unless cancelled' : 'Tap Call Now to dial'}</p>
+            <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+                <button type="button" class="route-btn" id="sosCallNowBtn"><i class="fas fa-phone"></i> Call Now</button>
+                <button type="button" class="loc-btn" id="sosCancelBtn">Cancel</button>
+            </div>
+        </div>`;
+    document.body.appendChild(overlay);
+
+    document.getElementById('sosCancelBtn')?.addEventListener('click', cancelSosCountdown);
+    document.getElementById('sosCallNowBtn')?.addEventListener('click', () => {
+        cancelSosCountdown();
+        dialEmergency(primary, 'emergency');
+    });
+
+    if (sosAutoDial && primary) {
+        let sec = 5;
+        const el = document.getElementById('sosCountdownNum');
+        sosCountdownTimer = setInterval(() => {
+            sec -= 1;
+            if (el) el.textContent = String(Math.max(sec, 0));
+            if (sec <= 0) {
+                cancelSosCountdown();
+                dialEmergency(primary, 'emergency');
             }
-            html += '</div>';
-        }
-        
-        // Agencies with instant dial
-        if (data.agencies) {
-            html += '<div style="margin-top:15px">';
-            html += '<div style="color:#00d2ff;font-weight:700;font-size:.9rem;margin-bottom:10px;text-align:center">🏢 EMERGENCY AGENCIES 🏢</div>';
-            data.agencies.slice(0,4).forEach(a => {
-                html += `
-                    <div style="background:rgba(0,210,255,.05);border:1px solid rgba(0,210,255,.2);border-radius:10px;padding:12px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between">
-                        <div>
-                            <span style="color:#00d2ff;font-weight:700">${a.n}</span>
-                            <span style="color:rgba(255,255,255,.7);font-size:.8rem;margin-left:8px">${a.p}</span>
-                        </div>
-                        <div>
-                            <button onclick="instantDial('${a.p}')" style="
-                                background:rgba(0,210,255,.2);
-                                color:#00d2ff;
-                                border:1px solid #00d2ff;
-                                padding:6px 12px;
-                                border-radius:6px;
-                                cursor:pointer;
-                                font-weight:600;
-                                font-size:.8rem;
-                                margin-right:5px;
-                            "><i class="fas fa-phone"></i></button>
-                            ${a.u ? `<a href="https://${a.u}" target="_blank" style="
-                                color:#00d2ff;
-                                text-decoration:none;
-                                padding:6px 8px;
-                                border-radius:6px;
-                                font-size:.8rem;
-                            "><i class="fas fa-external-link-alt"></i></a>` : ''}
-                        </div>
-                    </div>
-                `;
-            });
-            html += '</div>';
-        }
-        
-        rr.innerHTML = html;
-        
-        // Auto-dial primary emergency after 3 seconds
-        setTimeout(() => {
-            if (data.emergency_numbers?.unified) {
-                instantDial(data.emergency_numbers.unified);
-            }
-        }, 3000);
-        
-    } catch(e) { 
-        console.error('SOS error:', e);
-        speak('Call your local emergency number immediately.'); 
+        }, 1000);
+    } else {
+        const el = document.getElementById('sosCountdownNum');
+        if (el) el.textContent = 'Tap Call';
     }
 }
 
-// Instant dial function
 function instantDial(number) {
+    dialEmergency(number, 'emergency');
+}
+
+function instantDialDesktop(number) {
     try {
-        // Mobile: Use tel: protocol
         if (isMobile || isTablet) {
-            window.location.href = `tel:${number}`;
-            speak(`Calling emergency number ${number}`);
+            window.location.href = `tel:${normalizePhoneForDial(number)}`;
+            speak(`Calling ${number}`);
         } else {
             // Desktop: Create click-to-call interface
             const callDialog = document.createElement('div');
@@ -1200,59 +1747,46 @@ function instantDial(number) {
                 ">Cancel</button>
             `;
             document.body.appendChild(callDialog);
-            speak(`Ready to call emergency number ${number}`);
+            speak(`Ready to call ${number}`);
         }
-    } catch(e) {
+    } catch (e) {
         console.error('Dial error:', e);
-        // Fallback: copy to clipboard
-        navigator.clipboard.writeText(number);
-        showMobileFeedback(`Emergency number ${number} copied to clipboard`, 'success');
-        speak(`Emergency number ${number} copied to clipboard`);
+        if (navigator.clipboard) {
+            navigator.clipboard.writeText(number);
+            showMobileFeedback(`Number ${number} copied`, 'success');
+        }
     }
+}
+
+// ========== PWA ==========
+function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.register('/sw.js').catch(err => {
+        console.warn('Service worker registration failed:', err);
+    });
 }
 
 // ========== INIT ==========
 window.addEventListener('load', () => {
+    applyAccessibility();
+    applyVoiceLanguage();
+    document.getElementById('sosAutoDialToggle')?.classList.toggle('on', sosAutoDial);
+    initVoiceSearch();
+    fetchSystemStatus();
+    initApiExplorer();
     initMap(20, 0);
     map.setZoom(2);
-    // Auto-load disaster zones
     setTimeout(() => loadDisasterZones(), 500);
-    
-    // Mobile optimizations
+    registerServiceWorker();
+    onResize();
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', () => setTimeout(onResize, 200));
+
     if (isMobile || isTablet) {
-        // Add touch gestures
         document.body.style.touchAction = 'manipulation';
-        
-        // Optimize for mobile performance
-        document.documentElement.style.setProperty('--radius', '12px');
-        
-        // Add PWA manifest
-        const manifest = {
-            name: "AIM A.I. Navigation",
-            short_name: "AIM Nav",
-            description: "AI-powered navigation with disaster mapping",
-            start_url: window.location.origin,
-            display: "standalone",
-            background_color: "#0a0a1a",
-            theme_color: "#e94560",
-            icons: [{
-                src: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧭</text></svg>",
-                sizes: "192x192",
-                type: "image/svg+xml"
-            }]
-        };
-        
-        const manifestStr = JSON.stringify(manifest);
-        const manifestBlob = new Blob([manifestStr], { type: 'application/json' });
-        const manifestUrl = URL.createObjectURL(manifestBlob);
-        
-        const link = document.createElement('link');
-        link.rel = 'manifest';
-        link.href = manifestUrl;
-        document.head.appendChild(link);
     }
 });
 
-if (!isMobile) {
+if (!isMobile && !isTablet) {
     userInput.focus();
 }

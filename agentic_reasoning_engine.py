@@ -1,12 +1,20 @@
 import asyncio
-from fastapi import FastAPI, HTTPException, Request, Query
+import os
+
+# Load API keys from .env before any other config reads
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+from fastapi import FastAPI, HTTPException, Request, Query, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import Optional, Dict, Any, List
 import uvicorn
-import os
 import time
 import json
 import re
@@ -19,6 +27,17 @@ import base64
 
 # Disaster Relief System
 from disaster_relief import DISASTER_RELIEF_DB, get_relief_info, get_all_countries, detect_disaster_type
+from navigation_helpers import (
+    build_step_instruction,
+    format_distance,
+    format_duration,
+    hazards_along_route,
+    haversine_km,
+    min_distance_to_polyline_km,
+    nominatim_reverse,
+    nominatim_search,
+    normalize_dial_number,
+)
 
 # Try to import required packages
 try:
@@ -55,10 +74,42 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Environment variables
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "your-api-key-here")
+# Environment variables (GEMINI falls back to GOOGLE_API_KEY)
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "your-api-key-here").strip()
+
+LANGUAGE_LABELS = {
+    "en-IN": "English (India)",
+    "hi-IN": "Hindi",
+    "te-IN": "Telugu",
+    "ta-IN": "Tamil",
+    "ml-IN": "Malayalam",
+    "kn-IN": "Kannada",
+    "mr-IN": "Marathi",
+    "bn-IN": "Bengali",
+    "gu-IN": "Gujarati",
+    "pa-IN": "Punjabi",
+    "ur-IN": "Urdu",
+    "or-IN": "Odia",
+    "as-IN": "Assamese",
+    "ne-NP": "Nepali",
+    "en-US": "English (US)",
+    "en-GB": "English (UK)",
+    "es-ES": "Spanish",
+    "fr-FR": "French",
+    "de-DE": "German",
+    "it-IT": "Italian",
+    "pt-BR": "Portuguese",
+    "ar-SA": "Arabic",
+    "zh-CN": "Chinese",
+    "ja-JP": "Japanese",
+    "ko-KR": "Korean",
+}
+
+
+def language_label(language_code: str = "") -> str:
+    return LANGUAGE_LABELS.get((language_code or "").strip(), "the user's language")
 
 # Global state for route sharing
 SHARED_ROUTES = {}  # route_id: route_data
@@ -385,11 +436,12 @@ async def call_llm(prompt: str) -> str:
     return "No LLM available. Set GROQ_API_KEY (free at console.groq.com) or GEMINI_API_KEY (free at aistudio.google.com)."
 
 # ========== AI MODES ==========
-async def deep_search_mode(query: str) -> str:
+async def deep_search_mode(query: str, response_language: str = "") -> str:
     """Deep Search: Advanced web search with multi-source synthesis."""
     print("Deep Search mode activated...")
     context = ""
     sources = []
+    target_language = language_label(response_language)
     
     if tavily is not None:
         try:
@@ -412,6 +464,7 @@ async def deep_search_mode(query: str) -> str:
     
     prompt = f"""[DEEP SEARCH MODE]
 Query: {query}
+Preferred response language: {target_language}
 
 Sources Found: {len(sources)} sources analyzed
 Research Data:
@@ -419,6 +472,9 @@ Research Data:
 
 Instructions:
 - Synthesize comprehensive answer from multiple sources
+- Answer in {target_language} when possible
+- Prefer bullet points or numbered sections for practical answers
+- Use paragraphs only when necessary for nuance or explanation flow
 - Include specific facts, figures, and examples
 - Cite sources when possible
 - Provide depth and nuance
@@ -428,14 +484,19 @@ Answer:"""
     
     return await call_llm(prompt)
 
-async def quick_thinking_mode(query: str) -> str:
+async def quick_thinking_mode(query: str, response_language: str = "") -> str:
     """Quick Thinking: Fast response without web search."""
     print("Quick Thinking mode activated...")
+    target_language = language_label(response_language)
     prompt = f"""[QUICK THINKING MODE]
 Query: {query}
+Preferred response language: {target_language}
 
 Instructions:
-- Provide direct, concise answer
+- Answer in {target_language} when the user's query or selected voice language indicates that language
+- Provide direct, concise answers
+- For normal questions, answer in clear bullet points or numbered points by default
+- Use short paragraphs only when bullets would reduce clarity, such as stories, explanations that need flow, or sensitive guidance
 - Use existing knowledge
 - Be fast and efficient
 - Focus on key points
@@ -509,6 +570,10 @@ async def health_check():
         "timestamp": time.time(),
         "version": "55.0",
         "llm_provider": llm_provider,
+        "api_keys_configured": {
+            "groq": bool(GROQ_API_KEY),
+            "gemini": bool(GEMINI_API_KEY),
+        },
         "features": {
             "search_cache": len(search_cache["queries"]),
             "conversation_memory": len(conversation_memory["sessions"]),
@@ -557,6 +622,26 @@ async def api_info():
 @app.get("/locate-me")
 async def locate_me():
     """Enhanced IP-based geolocation with precise coordinates and multiple fallback services."""
+    if not REQUESTS_AVAILABLE:
+        return {
+            "location": {
+                "ip": "Unknown",
+                "city": "New Delhi",
+                "region": "Delhi",
+                "country": "India",
+                "country_code": "IN",
+                "latitude": 28.6139,
+                "longitude": 77.2090,
+                "timezone": "Asia/Kolkata",
+                "postal_code": "110001",
+                "org": "Fallback Service",
+                "asn": ""
+            },
+            "relief_info": get_relief_info("IN"),
+            "method": "Default (requests not installed)",
+            "accuracy": "City-level",
+            "timestamp": datetime.now().isoformat()
+        }
     try:
         # Try multiple IP geolocation services for best accuracy
         ip_data = None
@@ -723,156 +808,248 @@ async def get_construction_zones(status: str = ""):
         "updated": datetime.now().isoformat()
     }
 
+@app.get("/geocode")
+async def geocode_endpoint(q: str = "", lat: float = None, lon: float = None):
+    """Forward or reverse geocode via OpenStreetMap Nominatim."""
+    if not REQUESTS_AVAILABLE:
+        raise HTTPException(status_code=503, detail="Geocoding unavailable")
+    try:
+        if lat is not None and lon is not None:
+            place = nominatim_reverse(requests, lat, lon)
+            if not place:
+                return {"error": "Reverse geocode failed"}
+            return {"type": "reverse", "results": [place]}
+        if not q.strip():
+            raise HTTPException(status_code=400, detail="Provide q= address or lat/lon")
+        results = nominatim_search(requests, q.strip(), limit=3)
+        if not results:
+            return {"error": "Address not found", "query": q}
+        return {"type": "search", "query": q, "results": results}
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"error": f"Geocoding failed: {str(e)}"}
+
+
+@app.get("/sos/emergency")
+async def sos_emergency(lat: float = None, lon: float = None, country: str = ""):
+    """Location-specific emergency numbers for SOS auto-dial."""
+    location = {"lat": lat, "lon": lon, "source": "manual"}
+    cc = (country or "").upper()
+
+    if lat is not None and lon is not None and REQUESTS_AVAILABLE:
+        try:
+            geo = nominatim_reverse(requests, lat, lon)
+            if geo:
+                location.update(geo)
+                location["source"] = "gps"
+                cc = geo.get("country_code") or cc
+        except Exception as e:
+            print(f"SOS reverse geocode: {e}")
+
+    if not cc:
+        cc = "IN"
+
+    relief = get_relief_info(cc)
+    em = relief.get("emergency_numbers") or {}
+    primary = em.get("unified") or em.get("police") or em.get("ambulance") or "112"
+
+    return {
+        "location": location,
+        "country_code": cc,
+        "country_name": relief.get("country", ""),
+        "primary_dial": normalize_dial_number(primary),
+        "primary_display": primary,
+        "emergency_numbers": em,
+        "relief": relief,
+        "timestamp": datetime.now().isoformat(),
+    }
+
+
 @app.get("/route")
 async def get_route(
-    start_lat: float, 
-    start_lon: float, 
-    end_lat: float, 
-    end_lon: float, 
+    start_lat: float,
+    start_lon: float,
+    end_lat: float,
+    end_lon: float,
     vehicle: str = "car",
     avoid_tolls: bool = False,
     avoid_highways: bool = False,
-    use_traffic: bool = True
+    use_traffic: bool = True,
+    start_label: str = "",
+    end_label: str = "",
 ):
     """
-    Enhanced routing endpoint with real-time traffic and multiple options.
-    vehicle: car, bike, foot, truck, two_wheeler, three_wheeler
+    High-detail routing: OSRM turn-by-turn, hazard checks along polyline, relief at destination.
     """
+    if not REQUESTS_AVAILABLE:
+        return {"error": "Routing service unavailable"}
+
     profile_map = {
-        "car": "driving", "bike": "cycling", "foot": "walking", 
-        "truck": "driving", "two_wheeler": "cycling", "three_wheeler": "driving"
+        "car": "driving", "bike": "cycling", "foot": "walking",
+        "truck": "driving", "two_wheeler": "cycling", "three_wheeler": "driving",
     }
     profile = profile_map.get(vehicle, "driving")
-    
-    # Build OSRM URL with options
+
     osrm_url = f"https://router.project-osrm.org/route/v1/{profile}/{start_lon},{start_lat};{end_lon},{end_lat}"
     params = {
         "overview": "full",
-        "geometries": "geojson", 
-        "steps": "true", 
-        "annotations": "true",
-        "alternatives": "false"
+        "geometries": "geojson",
+        "steps": "true",
+        "annotations": "distance,duration",
+        "alternatives": "true",
     }
-    
-    # Add avoid options
+    excludes = []
     if avoid_tolls:
-        params["avoid"] = "tolls"
+        excludes.append("toll")
     if avoid_highways:
-        params["avoid"] = "highways"
-    
+        excludes.append("motorway")
+    if excludes:
+        params["exclude"] = ",".join(excludes)
+
     try:
-        resp = requests.get(osrm_url, params=params, timeout=15)
+        resp = requests.get(osrm_url, params=params, timeout=20)
         data = resp.json()
-        
+
         if data.get("code") != "Ok":
             return {"error": "Route not found", "details": data.get("message", "Unknown error")}
-        
+
         route = data["routes"][0]
-        base_duration = route["duration"]  # Base duration in seconds
-        
-        # Get real-time traffic data
+        coords = route.get("geometry", {}).get("coordinates", [])
+        base_duration = route["duration"]
+        base_distance = route["distance"]
+
         traffic_multiplier = 1.0
         traffic_status = "normal"
         traffic_incidents = []
-        
         if use_traffic and vehicle in ["car", "truck", "three_wheeler"]:
-            # Simulate real-time traffic data (in production, use real traffic API)
             traffic_data = await get_real_time_traffic(start_lat, start_lon, end_lat, end_lon)
             traffic_multiplier = traffic_data.get("multiplier", 1.0)
             traffic_status = traffic_data.get("status", "normal")
             traffic_incidents = traffic_data.get("incidents", [])
-        
-        # Adjust duration based on traffic
+
         adjusted_duration = base_duration * traffic_multiplier
-        
         steps = []
+        cum_dist = 0.0
+        cum_dur = 0.0
+        step_num = 0
+
         for leg in route.get("legs", []):
             for step in leg.get("steps", []):
+                step_num += 1
                 maneuver = step.get("maneuver", {})
-                instruction = step.get("name", "Continue")
-                
-                # Enhanced instruction generation
-                if maneuver.get("type") == "turn":
-                    direction = maneuver.get("modifier", "").replace("_", " ")
-                    instruction = f"Turn {direction} onto {step.get('name', 'the road')}"
-                elif maneuver.get("type") == "new name":
-                    instruction = f"Continue onto {step.get('name', 'the road')}"
-                elif maneuver.get("type") == "depart":
-                    instruction = f"Head {step.get('name', 'out')}"
-                elif maneuver.get("type") == "arrive":
-                    instruction = f"Arrive at {step.get('name', 'your destination')}"
-                
-                # Adjust step duration for traffic
-                step_duration = step.get("duration", 0) * traffic_multiplier
-                
+                dist_m = step.get("distance", 0)
+                dur_s = step.get("duration", 0) * traffic_multiplier
+                cum_dist += dist_m
+                cum_dur += dur_s
+
                 steps.append({
-                    "instruction": instruction,
+                    "step": step_num,
+                    "instruction": build_step_instruction(step, step_num),
+                    "road": (step.get("name") or step.get("ref") or "").strip(),
                     "type": maneuver.get("type", ""),
                     "modifier": maneuver.get("modifier", ""),
-                    "distance": round(step.get("distance", 0), 1),
-                    "duration": round(step_duration, 1),
+                    "distance": round(dist_m, 1),
+                    "distance_label": format_distance(dist_m),
+                    "duration": round(dur_s, 1),
+                    "duration_label": format_duration(dur_s),
+                    "cumulative_km": round(cum_dist / 1000, 2),
+                    "cumulative_min": round(cum_dur / 60, 1),
                     "location": maneuver.get("location", []),
-                    "traffic_adjusted": traffic_multiplier > 1.0
+                    "bearing_after": maneuver.get("bearing_after"),
+                    "traffic_adjusted": traffic_multiplier > 1.0,
                 })
-        
-        # Check for construction zone conflicts
+
         construction_warnings = []
         for cz in CONSTRUCTION_ZONES:
-            if cz["status"] == "active":
-                mid_lat = (start_lat + end_lat) / 2
-                mid_lon = (start_lon + end_lon) / 2
-                dist = math.sqrt((mid_lat - cz["lat"])**2 + (mid_lon - cz["lon"])**2) * 111
-                if dist < cz["radius"] * 2:
-                    # Check vehicle restrictions
-                    vehicle_restricted = False
-                    for restriction in cz.get("vehicle_restrictions", []):
-                        if restriction in [vehicle, "all"]:
-                            vehicle_restricted = True
-                            break
-                    
-                    construction_warnings.append({
-                        "name": cz["name"],
-                        "desc": cz["desc"],
-                        "type": cz["type"],
-                        "restrictions": cz.get("vehicle_restrictions", []),
-                        "vehicle_restricted": vehicle_restricted,
-                        "impact": "high" if vehicle_restricted else "medium"
-                    })
-        
-        # Calculate alternative route suggestions
-        alternatives = []
-        if traffic_multiplier > 1.2:  # Heavy traffic
-            alternatives.append({
-                "suggestion": "Consider using public transport",
-                "reason": f"Heavy traffic detected ({traffic_status})",
-                "estimated_time_saving": f"{round((traffic_multiplier - 1.0) * 100)}%"
+            if cz.get("status") != "active":
+                continue
+            dist_km = min_distance_to_polyline_km(cz["lat"], cz["lon"], coords)
+            if dist_km > cz.get("radius", 5) * 1.2:
+                continue
+            vehicle_restricted = any(
+                r in [vehicle, "all"] for r in cz.get("vehicle_restrictions", [])
+            )
+            construction_warnings.append({
+                "name": cz["name"],
+                "desc": cz["desc"],
+                "type": cz["type"],
+                "restrictions": cz.get("vehicle_restrictions", []),
+                "vehicle_restricted": vehicle_restricted,
+                "impact": "high" if vehicle_restricted else "medium",
+                "distance_from_route_km": round(dist_km, 1),
             })
-        
-        return {
-            "route_id": str(uuid.uuid4()),
-            "distance_km": round(route["distance"] / 1000, 2),
+
+        disaster_hazards = hazards_along_route(coords, DISASTER_PRONE_ZONES, threshold_km=20.0)
+
+        start_place = end_place = {}
+        dest_cc = ""
+        try:
+            start_place = nominatim_reverse(requests, start_lat, start_lon)
+            end_place = nominatim_reverse(requests, end_lat, end_lon)
+            dest_cc = end_place.get("country_code", "")
+        except Exception:
+            pass
+
+        destination_relief = get_relief_info(dest_cc) if dest_cc else None
+        alternatives = []
+        if traffic_multiplier > 1.2:
+            alternatives.append({
+                "suggestion": "Consider alternate departure time or public transport",
+                "reason": f"Heavy traffic detected ({traffic_status})",
+                "estimated_delay": f"+{round((traffic_multiplier - 1.0) * 100)}%",
+            })
+        if disaster_hazards:
+            alternatives.append({
+                "suggestion": "Route passes near mapped disaster-prone zones",
+                "reason": ", ".join(h["name"] for h in disaster_hazards[:3]),
+                "estimated_delay": "Review hazard list below",
+            })
+
+        route_id = str(uuid.uuid4())
+        route_payload = {
+            "route_id": route_id,
+            "distance_km": round(base_distance / 1000, 2),
+            "distance_label": format_distance(base_distance),
             "duration_min": round(adjusted_duration / 60, 1),
+            "duration_label": format_duration(adjusted_duration),
             "base_duration_min": round(base_duration / 60, 1),
             "geometry": route["geometry"],
             "steps": steps,
+            "step_count": len(steps),
             "vehicle": vehicle,
             "profile": profile,
+            "start": {"lat": start_lat, "lon": start_lon, "label": start_label or start_place.get("display_name", "")},
+            "end": {"lat": end_lat, "lon": end_lon, "label": end_label or end_place.get("display_name", "")},
             "construction_warnings": construction_warnings,
+            "disaster_hazards": disaster_hazards,
+            "destination_relief": {
+                "country_code": dest_cc,
+                "emergency": destination_relief.get("emergency_numbers") if destination_relief else None,
+            },
             "traffic": {
                 "enabled": use_traffic,
                 "status": traffic_status,
                 "multiplier": traffic_multiplier,
                 "incidents": traffic_incidents,
-                "last_updated": datetime.now().isoformat()
+                "last_updated": datetime.now().isoformat(),
             },
             "alternatives": alternatives,
+            "routing_engine": "OSRM",
+            "accuracy": "Turn-by-turn via OpenStreetMap road network",
             "options": {
                 "avoid_tolls": avoid_tolls,
                 "avoid_highways": avoid_highways,
-                "use_traffic": use_traffic
+                "use_traffic": use_traffic,
             },
-            "created": datetime.now().isoformat()
+            "created": datetime.now().isoformat(),
         }
+        SHARED_ROUTES[route_id] = {
+            **route_payload,
+            "shared_at": datetime.now().isoformat(),
+            "expires_at": (datetime.now().replace(hour=23, minute=59)).isoformat(),
+        }
+        return route_payload
     except Exception as e:
         return {"error": f"Routing failed: {str(e)}"}
 
@@ -931,18 +1108,19 @@ async def get_traffic_status(lat: float, lon: float, radius: float = 10.0):
         return {"error": f"Traffic status failed: {str(e)}"}
 
 @app.post("/route/share")
-async def share_route(route_data: dict):
+async def share_route(route_data: dict, request: Request):
     """Create shareable link for a route."""
     try:
-        route_id = str(uuid.uuid4())
+        route_id = route_data.get("route_id") or str(uuid.uuid4())
         SHARED_ROUTES[route_id] = {
             **route_data,
+            "route_id": route_id,
             "shared_at": datetime.now().isoformat(),
             "expires_at": (datetime.now().replace(hour=23, minute=59)).isoformat()
         }
         
-        # Generate shareable URL (would be domain in production)
-        share_url = f"http://localhost:8000/route/shared/{route_id}"
+        base = str(request.base_url).rstrip("/")
+        share_url = f"{base}/route/shared/{route_id}"
         
         return {
             "success": True,
@@ -1034,7 +1212,12 @@ async def export_route(route_id: str, format: str = "gpx"):
         raise HTTPException(status_code=400, detail="Unsupported format. Use gpx or kml.")
 
 @app.get("/deep-answer")
-async def get_answer(user_query: str, deep_search: bool = False, request: Request = None):
+async def get_answer(
+    user_query: str,
+    deep_search: bool = False,
+    response_language: str = "",
+    request: Request = None,
+):
     """
     Enhanced AI endpoint with deep search toggle and mobile optimization.
     """
@@ -1047,7 +1230,8 @@ async def get_answer(user_query: str, deep_search: bool = False, request: Reques
         mode_used = "deep_search" if deep_search else "normal"
         
         # Check cache first
-        cached_result = get_cached_result(user_query)
+        cache_query = f"{response_language.strip()}::{user_query}" if response_language else user_query
+        cached_result = get_cached_result(cache_query)
         if cached_result and not deep_search:
             answer = cached_result.get("answer", "")
             mode_used = cached_result.get("mode", "normal")
@@ -1062,13 +1246,13 @@ async def get_answer(user_query: str, deep_search: bool = False, request: Reques
             
             # Execute based on toggle
             if deep_search:
-                answer = await deep_search_mode(user_query)
+                answer = await deep_search_mode(user_query, response_language)
                 search_used = True
             else:
-                answer = await quick_thinking_mode(user_query)
+                answer = await quick_thinking_mode(user_query, response_language)
             
             # Cache the result
-            cache_search_result(user_query, {
+            cache_search_result(cache_query, {
                 "answer": answer,
                 "mode": mode_used,
                 "search_used": search_used,
@@ -1078,13 +1262,20 @@ async def get_answer(user_query: str, deep_search: bool = False, request: Reques
         # Store in memory for future context
         add_to_memory(session_id, user_query, answer, mode_used)
         
-        # Disaster relief override
+        # Disaster relief override (use session country if available)
         relief_info = None
         if is_disaster:
+            country_code = "IN"
+            if session_id in conversation_memory["sessions"]:
+                last_user = conversation_memory["sessions"][session_id]["history"][-1]["user"] if conversation_memory["sessions"][session_id]["history"] else ""
+                for code, data in DISASTER_RELIEF_DB.items():
+                    if data["name"].lower() in last_user.lower():
+                        country_code = code
+                        break
             relief_info = {
                 "disaster_type": disaster_type,
                 "message": "If you are in danger, call your local emergency number immediately.",
-                "emergency_contacts": get_relief_info("", disaster_type)
+                "emergency_contacts": get_relief_info(country_code, disaster_type)
             }
 
         return {
@@ -1094,6 +1285,7 @@ async def get_answer(user_query: str, deep_search: bool = False, request: Reques
             "disaster_type": disaster_type if is_disaster else None,
             "relief_info": relief_info,
             "session_id": session_id,
+            "response_language": response_language or "",
             "cached": cached_result is not None,
             "mobile_optimized": True,
             "voice_ready": True
@@ -1124,7 +1316,7 @@ async def list_countries():
     return {"total": len(get_all_countries()), "countries": get_all_countries()}
 
 @app.websocket("/ws")
-async def websocket_endpoint(websocket):
+async def websocket_endpoint(websocket: WebSocket):
     """WebSocket endpoint for real-time communication."""
     await websocket.accept()
     try:
@@ -1142,14 +1334,27 @@ async def websocket_endpoint(websocket):
 frontend_dir = os.path.join(os.path.dirname(__file__), "frontend")
 if os.path.exists(frontend_dir):
     app.mount("/static", StaticFiles(directory=frontend_dir), name="static")
-    
+
+    @app.get("/manifest.json")
+    async def serve_manifest():
+        manifest_path = os.path.join(frontend_dir, "manifest.json")
+        if os.path.exists(manifest_path):
+            return FileResponse(manifest_path, media_type="application/manifest+json")
+        raise HTTPException(status_code=404, detail="manifest.json not found")
+
+    @app.get("/sw.js")
+    async def serve_service_worker():
+        sw_path = os.path.join(frontend_dir, "sw.js")
+        if os.path.exists(sw_path):
+            return FileResponse(sw_path, media_type="application/javascript")
+        raise HTTPException(status_code=404, detail="sw.js not found")
+
     @app.get("/", response_class=HTMLResponse)
     async def serve_frontend():
         frontend_index = os.path.join(frontend_dir, "index.html")
         if os.path.exists(frontend_index):
             return FileResponse(frontend_index)
-        else:
-            return HTMLResponse("<h1>Frontend not found</h1><p>index.html missing in frontend directory</p>", status_code=404)
+        return HTMLResponse("<h1>Frontend not found</h1><p>index.html missing in frontend directory</p>", status_code=404)
 else:
     app.mount("/", StaticFiles(directory=os.path.dirname(__file__), html=True), name="static")
 

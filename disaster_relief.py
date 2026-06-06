@@ -150,8 +150,33 @@ DISASTER_RELIEF_DB = {
 # ISO country name mapping for geolocation
 COUNTRY_NAME_TO_CODE = {v["name"].lower(): k for k, v in DISASTER_RELIEF_DB.items()}
 
+def _normalize_disaster_entry(entry) -> tuple:
+    """Normalize disaster helpline entries to (phone, agency) tuples."""
+    if isinstance(entry, tuple):
+        if len(entry) >= 2:
+            return str(entry[0]), str(entry[1])
+        if len(entry) == 1:
+            return str(entry[0]), "Emergency Services"
+    if isinstance(entry, (list, set)):
+        parts = list(entry)
+        if len(parts) >= 2:
+            return str(parts[0]), str(parts[1])
+        if len(parts) == 1:
+            return str(parts[0]), "Emergency Services"
+    if isinstance(entry, dict):
+        return str(entry.get("helpline", entry.get("phone", "112"))), str(
+            entry.get("agency", entry.get("name", "Emergency Services"))
+        )
+    if isinstance(entry, str):
+        return entry, "Emergency Services"
+    return "112", "Emergency Services"
+
+
 def get_relief_info(country_code: str, disaster_type: str = None) -> dict:
     """Get disaster relief info for a country."""
+    if not country_code:
+        return {"error": "Country code required", "available": list(DISASTER_RELIEF_DB.keys())}
+
     code = country_code.upper()
     if code not in DISASTER_RELIEF_DB:
         # Try name lookup
@@ -167,8 +192,10 @@ def get_relief_info(country_code: str, disaster_type: str = None) -> dict:
         "agencies": data.get("agencies", []),
     }
     
-    if disaster_type and disaster_type.lower() in data.get("disasters", {}):
-        helpline, agency = data["disasters"][disaster_type.lower()]
+    disasters = data.get("disasters", {})
+    dtype_key = disaster_type.lower() if disaster_type else None
+    if dtype_key and dtype_key in disasters:
+        helpline, agency = _normalize_disaster_entry(disasters[dtype_key])
         result["disaster_specific"] = {
             "type": disaster_type,
             "helpline": helpline,
